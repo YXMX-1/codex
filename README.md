@@ -6,7 +6,7 @@ This repository contains small local utilities created with Codex.
 
 - `photo_editor.py` - command-line image editor for resize, crop, rotation, color adjustment, blur, grayscale, auto-contrast, watermarking, and export quality.
 - `tools/build_sensory_chart.mjs` - builds sensory-chart workbook, PNG preview, and SVG report assets from a source Excel workbook.
-- `tools/draw_sensory_chart.py` - renders a sensory chart image from an Excel workbook.
+- `tools/draw_sensory_chart.py` - renders a Chinese SVG vector sensory chart from an Excel workbook.
 - `outputs/sensory_chart/` - generated sensory-chart output files.
 
 ## Setup
@@ -57,6 +57,12 @@ outputs/sensory_chart/
 ```
 
 The directory includes PNG, SVG, TIF, and XLSX chart artifacts.
+
+Regenerate the SVG vector chart from the source workbook:
+
+```powershell
+python tools/draw_sensory_chart.py "C:\Users\23238\Downloads\烟熏液风味模拟评价_茶树杨梅_粒度.xlsx" outputs\sensory_chart\sensory_chart_teatree_yangmei.svg
+```
 
 ## Git Notes
 

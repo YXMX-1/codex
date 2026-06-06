@@ -2,262 +2,245 @@ from __future__ import annotations
 
 import argparse
 import math
-import statistics
-import textwrap
+from html import escape
 from pathlib import Path
+from typing import Iterable
 
 import openpyxl
-from PIL import Image, ImageDraw, ImageFont
 
 
-METRICS = ["香柏味", "烟味", "木味", "酸味", "焦味"]
-FONT_REGULAR = Path(r"C:\Windows\Fonts\msyh.ttc")
-FONT_BOLD = Path(r"C:\Windows\Fonts\msyhbd.ttc")
+DEFAULT_COLORS = [
+    "#126782",
+    "#F28C28",
+    "#256D3C",
+    "#16A6C9",
+    "#A23E9E",
+    "#4E9F3D",
+    "#B91C1C",
+    "#7C3AED",
+]
 
 
-def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    path = FONT_BOLD if bold and FONT_BOLD.exists() else FONT_REGULAR
-    if path.exists():
-        return ImageFont.truetype(str(path), size=size)
-    return ImageFont.load_default()
+def text(
+    x: float,
+    y: float,
+    value: object,
+    *,
+    size: int = 24,
+    weight: int = 400,
+    fill: str = "#1B1F23",
+    anchor: str = "start",
+    opacity: float = 1,
+) -> str:
+    font = "Microsoft YaHei, Noto Sans CJK SC, SimHei, Arial, sans-serif"
+    return (
+        f'<text x="{x:.1f}" y="{y:.1f}" font-family="{font}" '
+        f'font-size="{size}" font-weight="{weight}" fill="{fill}" '
+        f'text-anchor="{anchor}" opacity="{opacity}">{escape(str(value))}</text>'
+    )
 
 
-def text_wh(draw: ImageDraw.ImageDraw, text: str, fnt: ImageFont.ImageFont) -> tuple[int, int]:
-    bbox = draw.textbbox((0, 0), text, font=fnt)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+def line(x1: float, y1: float, x2: float, y2: float, *, color: str = "#D8DEE4", width: int = 2) -> str:
+    return f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="{width}"/>'
 
 
-def draw_centered(
-    draw: ImageDraw.ImageDraw,
-    xy: tuple[float, float],
-    text: str,
-    fnt: ImageFont.ImageFont,
+def rect(
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    *,
     fill: str,
-) -> None:
-    w, h = text_wh(draw, text, fnt)
-    draw.text((xy[0] - w / 2, xy[1] - h / 2), text, font=fnt, fill=fill)
+    stroke: str | None = None,
+    radius: int = 0,
+    opacity: float = 1,
+) -> str:
+    stroke_attr = f' stroke="{stroke}"' if stroke else ""
+    return (
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{width:.1f}" height="{height:.1f}" '
+        f'rx="{radius}" fill="{fill}" opacity="{opacity}"{stroke_attr}/>'
+    )
 
 
-def rounded(draw: ImageDraw.ImageDraw, box, radius: int, fill, outline=None, width: int = 1) -> None:
-    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
+def polygon(points: Iterable[tuple[float, float]], *, fill: str, stroke: str, width: int, opacity: float = 1) -> str:
+    attrs = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+    return (
+        f'<polygon points="{attrs}" fill="{fill}" stroke="{stroke}" '
+        f'stroke-width="{width}" stroke-linejoin="round" opacity="{opacity}"/>'
+    )
 
 
-def load_entries(path: Path) -> list[dict]:
+def polar(cx: float, cy: float, radius: float, angle: float) -> tuple[float, float]:
+    return cx + radius * math.cos(angle), cy + radius * math.sin(angle)
+
+
+def load_summary(path: Path) -> tuple[str, list[str], list[dict[str, object]]]:
     wb = openpyxl.load_workbook(path, data_only=True)
+    ws = wb["\u6c47\u603b\u8bc4\u5206"] if "\u6c47\u603b\u8bc4\u5206" in wb.sheetnames else wb[wb.sheetnames[2]]
 
-    if "汇总评分" in wb.sheetnames:
-        ws = wb["汇总评分"]
-        headers = [cell.value for cell in ws[2]]
-        rows: list[dict] = []
-        for raw in ws.iter_rows(min_row=3, max_row=ws.max_row, values_only=True):
-            if not raw or raw[0] is None:
-                continue
-            row = dict(zip(headers, raw))
-            total_value = row.get("总分")
-            index_value = row.get("电烤适配指数")
-            rank_value = row.get("排名")
-            if isinstance(total_value, (int, float)) and all(isinstance(row.get(metric), (int, float)) for metric in METRICS):
-                rows.append(
-                    {
-                        "sample": str(row["样品"]),
-                        **{metric: float(row[metric]) for metric in METRICS},
-                        "total": float(total_value),
-                        "index": float(index_value if isinstance(index_value, (int, float)) else total_value),
-                        "rank": int(rank_value if isinstance(rank_value, (int, float)) else 0),
-                        "advice": str(row.get("建议") or ""),
-                    }
-                )
-        if rows:
-            return rows
+    title = str(ws["A1"].value or "\u98ce\u5473\u6a21\u62df\u6c47\u603b")
+    headers = [cell.value for cell in ws[2]]
+    header_index = {str(name): idx for idx, name in enumerate(headers)}
+    metrics = [str(name) for name in headers[1:6]]
 
-    ws = wb["模拟原始评分"]
-    headers = [cell.value for cell in ws[1]]
-    grouped: dict[str, list[dict]] = {}
-    for raw in ws.iter_rows(min_row=2, max_row=ws.max_row, values_only=True):
-        row = dict(zip(headers, raw))
-        if not row.get("原料") or not row.get("粒度"):
+    rows: list[dict[str, object]] = []
+    for raw in ws.iter_rows(min_row=3, values_only=True):
+        if not raw or raw[0] is None:
             continue
-        sample = f"{row['原料']}-{row['粒度']}"
-        grouped.setdefault(sample, []).append(row)
+        row = {str(header): raw[idx] for idx, header in enumerate(headers) if header is not None}
+        total_value = row.get("\u603b\u5206", 0)
+        if not isinstance(total_value, (int, float)):
+            continue
+        if not all(isinstance(row.get(metric), (int, float)) for metric in metrics):
+            continue
+        rows.append(
+            {
+                "sample": str(row.get("\u6837\u54c1", raw[0])),
+                "metrics": {metric: float(row[metric]) for metric in metrics},
+                "total": float(total_value),
+                "std": float(row.get("\u6807\u51c6\u5dee", 0) or 0),
+                "index": float(row.get("\u7535\u70e4\u9002\u914d\u6307\u6570", row.get("\u603b\u5206", 0)) or 0),
+                "rank": int(row.get("\u6392\u540d", 0) or 0),
+                "advice": str(row.get("\u5efa\u8bae", "") or ""),
+            }
+        )
 
-    rows = []
-    for sample, group in grouped.items():
-        means = {metric: statistics.mean(float(r[metric]) for r in group) for metric in METRICS}
-        total = statistics.mean(float(r["总分"]) for r in group)
-        rows.append({"sample": sample, **means, "total": total, "index": total, "rank": 0, "advice": ""})
+    if not rows:
+        raise ValueError(f"No summary rows found in {path}")
+    if "\u6392\u540d" not in header_index:
+        for rank, row in enumerate(sorted(rows, key=lambda item: float(item["total"]), reverse=True), start=1):
+            row["rank"] = rank
 
-    for rank, row in enumerate(sorted(rows, key=lambda item: item["total"], reverse=True), start=1):
-        row["rank"] = rank
-    return rows
-
-
-def polygon_points(
-    center: tuple[int, int],
-    radius: float,
-    values: list[float],
-    max_value: float,
-) -> list[tuple[float, float]]:
-    n = len(values)
-    points = []
-    for i, value in enumerate(values):
-        angle = math.radians(-90 + i * 360 / n)
-        r = radius * value / max_value
-        points.append((center[0] + math.cos(angle) * r, center[1] + math.sin(angle) * r))
-    return points
+    return title, metrics, rows
 
 
-def wrap_cn(text: str, width: int) -> list[str]:
-    if len(text) <= width:
-        return [text]
-    return textwrap.wrap(text, width=width, break_long_words=True, replace_whitespace=False)
+def build_svg(title: str, metrics: list[str], rows: list[dict[str, object]]) -> str:
+    width, height = 1800, 1100
+    best = min(rows, key=lambda row: int(row["rank"]) or 999)
+    ranked = sorted(rows, key=lambda row: int(row["rank"]) or 999)
+    max_metric = 20
 
+    parts: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        rect(0, 0, width, height, fill="#FFFFFF"),
+        rect(54, 48, 1692, 1000, fill="#FFFFFF", stroke="#D9E2E7"),
+        text(90, 108, title, size=34, weight=700, fill="#16324F"),
+        text(
+            90,
+            150,
+            f"{best['sample']}  \u603b\u5206 {float(best['total']):.1f}  \u7535\u70e4\u9002\u914d\u6307\u6570 {float(best['index']):.1f}",
+            size=24,
+            weight=700,
+            fill="#226957",
+        ),
+        text(1060, 205, "\u7efc\u5408\u8868\u73b0\u6392\u540d", size=30, weight=700, fill="#16324F"),
+        text(1060, 242, "\u603b\u5206 / 100", size=20, fill="#687280"),
+    ]
 
-def draw_chart(entries: list[dict], output: Path) -> None:
-    width, height = 2200, 1400
-    image = Image.new("RGBA", (width, height), "#F8FAFC")
-    draw = ImageDraw.Draw(image)
+    radar = {"cx": 520, "cy": 510, "r": 300}
+    angles = [-math.pi / 2 + i * 2 * math.pi / len(metrics) for i in range(len(metrics))]
 
-    title_font = font(50, True)
-    subtitle_font = font(25)
-    section_font = font(31, True)
-    label_font = font(24, True)
-    body_font = font(22)
-    small_font = font(19)
-    tiny_font = font(16)
+    for level in [4, 8, 12, 16, 20]:
+        radius = radar["r"] * level / max_metric
+        grid_points = [polar(radar["cx"], radar["cy"], radius, angle) for angle in angles]
+        parts.append(polygon(grid_points, fill="none", stroke="#D8DEE4", width=2))
+        lx, ly = polar(radar["cx"], radar["cy"], radius, -math.pi / 2)
+        parts.append(text(lx + 8, ly + 5, level, size=16, fill="#87909C"))
 
-    colors = {
-        "茶树枝-40目": "#4F46E5",
-        "茶树枝-60目": "#0F766E",
-        "茶树枝-80目": "#0284C7",
-        "杨梅枝-40目": "#F59E0B",
-        "杨梅枝-60目": "#E11D48",
-        "杨梅枝-80目": "#7C3AED",
-    }
-    fallback = ["#2563EB", "#16A34A", "#EA580C", "#9333EA", "#0D9488", "#BE123C"]
-    for i, entry in enumerate(entries):
-        colors.setdefault(entry["sample"], fallback[i % len(fallback)])
+    for metric, angle in zip(metrics, angles):
+        x2, y2 = polar(radar["cx"], radar["cy"], radar["r"], angle)
+        parts.append(line(radar["cx"], radar["cy"], x2, y2, color="#D8DEE4"))
+        tx, ty = polar(radar["cx"], radar["cy"], radar["r"] + 68, angle)
+        anchor = "middle" if abs(math.cos(angle)) < 0.25 else ("start" if math.cos(angle) > 0 else "end")
+        parts.append(text(tx, ty + 8, metric, size=24, weight=700, fill="#4A5560", anchor=anchor))
 
-    sorted_entries = sorted(entries, key=lambda item: item.get("rank") or 999)
-    best = min(entries, key=lambda item: item.get("rank") or 999)
+    radar_order = [row for row in rows if row["sample"] != best["sample"]] + [best]
+    for row_index, row in enumerate(radar_order):
+        original_index = rows.index(row)
+        color = DEFAULT_COLORS[original_index % len(DEFAULT_COLORS)]
+        values = [float(row["metrics"][metric]) for metric in metrics]  # type: ignore[index]
+        points = [
+            polar(radar["cx"], radar["cy"], radar["r"] * value / max_metric, angle)
+            for value, angle in zip(values, angles)
+        ]
+        is_best = row["sample"] == best["sample"]
+        parts.append(
+            polygon(
+                points,
+                fill=color,
+                stroke=color,
+                width=6 if is_best else 4,
+                opacity=0.92 if is_best else 0.82,
+            ).replace(f'fill="{color}"', f'fill="{color}" fill-opacity="{0.10 if is_best else 0.025}"')
+        )
+        for x, y in points:
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{5 if is_best else 4}" fill="{color}"/>')
 
-    draw.text((90, 55), "烟熏液风味感官图", font=title_font, fill="#0F172A")
-    draw.text(
-        (92, 122),
-        "五项感官评分为20分制；焦味为焦糊感受控评分，高分表示更干净、更协调。",
-        font=subtitle_font,
-        fill="#475569",
+    legend_x, legend_y = 120, 845
+    for idx, row in enumerate(rows):
+        color = DEFAULT_COLORS[idx % len(DEFAULT_COLORS)]
+        x = legend_x + (idx % 3) * 250
+        y = legend_y + (idx // 3) * 44
+        parts.append(rect(x, y - 18, 24, 24, fill=color, radius=3))
+        parts.append(text(x + 36, y + 2, row["sample"], size=22, fill="#38434D"))
+
+    bar_x, bar_y, bar_w = 1060, 285, 600
+    bar_h, gap = 48, 34
+    for tick in [0, 20, 40, 60, 80, 100]:
+        x = bar_x + bar_w * tick / 100
+        parts.append(line(x, bar_y - 24, x, bar_y + len(rows) * (bar_h + gap) - gap + 24, color="#E5EAF0"))
+        parts.append(text(x, bar_y + len(rows) * (bar_h + gap) + 20, tick, size=17, fill="#7A8490", anchor="middle"))
+
+    for idx, row in enumerate(ranked):
+        y = bar_y + idx * (bar_h + gap)
+        color = DEFAULT_COLORS[rows.index(row) % len(DEFAULT_COLORS)]
+        score = float(row["total"])
+        is_best = row["sample"] == best["sample"]
+        parts.append(text(bar_x - 24, y + 32, f"#{row['rank']} {row['sample']}", size=22, weight=700 if is_best else 500, fill="#38434D", anchor="end"))
+        parts.append(rect(bar_x, y, bar_w, bar_h, fill="#EDF2F7", radius=4))
+        parts.append(rect(bar_x, y, max(2, bar_w * score / 100), bar_h, fill=color, radius=4))
+        parts.append(text(bar_x + bar_w * score / 100 + 14, y + 31, f"{score:.1f}", size=22, weight=700, fill="#1B1F23"))
+        parts.append(text(bar_x + bar_w + 86, y + 31, f"\u6307\u6570 {float(row['index']):.1f}", size=18, fill="#687280"))
+
+    details_y = 870
+    parts.append(line(90, details_y - 38, 1710, details_y - 38, color="#D9E2E7"))
+    parts.append(text(90, details_y, "\u63a8\u8350\u7ed3\u8bba", size=28, weight=700, fill="#16324F"))
+    parts.append(
+        text(
+            90,
+            details_y + 44,
+            f"{best['sample']}: \u603b\u5206 {float(best['total']):.1f}\uff0c{best['advice']}",
+            size=24,
+            weight=700,
+            fill="#226957",
+        )
     )
-    draw.line((90, 180, 2110, 180), fill="#CBD5E1", width=2)
+    if len(ranked) > 1:
+        second = ranked[1]
+        parts.append(
+            text(
+                90,
+                details_y + 86,
+                f"{second['sample']}: \u603b\u5206 {float(second['total']):.1f}\uff0c{second['advice']}",
+                size=22,
+                fill="#4A5560",
+            )
+        )
 
-    center = (610, 675)
-    radius = 405
-    max_value = 20
-
-    draw.text((100, 220), "五维感官雷达图", font=section_font, fill="#111827")
-    draw.text((100, 262), "分值越靠外，偏好/协调度越高", font=small_font, fill="#64748B")
-
-    # Radar grid
-    for ring in [5, 10, 15, 20]:
-        pts = polygon_points(center, radius, [ring] * len(METRICS), max_value)
-        draw.line(pts + [pts[0]], fill="#CBD5E1", width=2 if ring == 20 else 1)
-        draw.text((center[0] + 10, center[1] - radius * ring / max_value - 11), str(ring), font=tiny_font, fill="#64748B")
-
-    outer = polygon_points(center, radius, [20] * len(METRICS), max_value)
-    for point in outer:
-        draw.line((center[0], center[1], point[0], point[1]), fill="#E2E8F0", width=1)
-
-    for i, metric in enumerate(METRICS):
-        angle = math.radians(-90 + i * 360 / len(METRICS))
-        x = center[0] + math.cos(angle) * (radius + 72)
-        y = center[1] + math.sin(angle) * (radius + 55)
-        draw_centered(draw, (x, y), metric, label_font, "#1E293B")
-
-    # Draw all non-best profiles first, then highlight the first-ranked profile.
-    radar_order = [e for e in entries if e["sample"] != best["sample"]] + [best]
-    for entry in radar_order:
-        values = [entry[metric] for metric in METRICS]
-        pts = polygon_points(center, radius, values, max_value)
-        color = colors[entry["sample"]]
-        overlay = Image.new("RGBA", (width, height), (255, 255, 255, 0))
-        odraw = ImageDraw.Draw(overlay)
-        alpha = 58 if entry["sample"] == best["sample"] else 24
-        line_width = 8 if entry["sample"] == best["sample"] else 4
-        rgba = tuple(int(color.lstrip("#")[j : j + 2], 16) for j in (0, 2, 4))
-        odraw.polygon(pts, fill=(*rgba, alpha))
-        odraw.line(pts + [pts[0]], fill=(*rgba, 230), width=line_width, joint="curve")
-        for point in pts:
-            odraw.ellipse((point[0] - 5, point[1] - 5, point[0] + 5, point[1] + 5), fill=(*rgba, 255))
-        image.alpha_composite(overlay)
-        draw = ImageDraw.Draw(image)
-
-    # Legend
-    legend_y = 1120
-    legend_x = 110
-    col_gap = 365
-    row_gap = 55
-    for i, entry in enumerate(sorted(entries, key=lambda item: item["sample"])):
-        col = i // 3
-        row = i % 3
-        x = legend_x + col * col_gap
-        y = legend_y + row * row_gap
-        color = colors[entry["sample"]]
-        rounded(draw, (x, y + 5, x + 32, y + 27), 6, color)
-        label = f"{entry['sample']}  {entry['total']:.1f}分"
-        draw.text((x + 45, y), label, font=body_font, fill="#1F2937")
-
-    # Ranking bars
-    panel_x = 1175
-    draw.line((1115, 235, 1115, 1240), fill="#CBD5E1", width=2)
-    draw.text((panel_x, 220), "综合表现排名", font=section_font, fill="#111827")
-    draw.text((panel_x, 262), "条形为总分；右侧同时标注电烤适配指数", font=small_font, fill="#64748B")
-
-    bar_x = panel_x + 195
-    bar_w = 620
-    bar_h = 34
-    row_y = 330
-    row_h = 135
-    for entry in sorted_entries:
-        y = row_y + (entry["rank"] - 1) * row_h
-        color = colors[entry["sample"]]
-        badge = f"#{entry['rank']}"
-        rounded(draw, (panel_x, y + 3, panel_x + 58, y + 37), 12, "#E2E8F0")
-        draw_centered(draw, (panel_x + 29, y + 20), badge, small_font, "#334155")
-        draw.text((panel_x + 72, y), entry["sample"], font=label_font, fill="#0F172A")
-
-        rounded(draw, (bar_x, y + 4, bar_x + bar_w, y + 4 + bar_h), 14, "#E5E7EB")
-        fill_w = max(2, int(bar_w * entry["total"] / 100))
-        rounded(draw, (bar_x, y + 4, bar_x + fill_w, y + 4 + bar_h), 14, color)
-        draw.text((bar_x + bar_w + 20, y + 1), f"{entry['total']:.1f}分", font=body_font, fill="#111827")
-        draw.text((bar_x + bar_w + 20, y + 32), f"指数 {entry['index']:.1f}", font=small_font, fill="#64748B")
-
-        advice = entry.get("advice", "")
-        if advice:
-            for line_no, line in enumerate(wrap_cn(advice, 28)[:2]):
-                draw.text((panel_x + 72, y + 52 + line_no * 27), line, font=small_font, fill="#475569")
-
-    # Best-sample callout
-    callout_y = 1195
-    rounded(draw, (panel_x, callout_y, panel_x + 910, callout_y + 88), 18, "#FFF1F2", outline="#FDA4AF", width=2)
-    draw.text((panel_x + 24, callout_y + 18), "推荐首选", font=label_font, fill="#9F1239")
-    draw.text(
-        (panel_x + 145, callout_y + 18),
-        f"{best['sample']}：{best['total']:.1f}分，五项指标整体最均衡。",
-        font=body_font,
-        fill="#334155",
-    )
-
-    # Save at high quality.
-    output.parent.mkdir(parents=True, exist_ok=True)
-    image.convert("RGB").save(output, "PNG", optimize=True)
+    parts.append("</svg>")
+    return "\n".join(parts)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("input", type=Path)
-    parser.add_argument("output", type=Path)
+    parser = argparse.ArgumentParser(description="Create a Chinese SVG sensory chart from a summary workbook.")
+    parser.add_argument("input", type=Path, help="Source .xlsx workbook.")
+    parser.add_argument("output", type=Path, help="Output .svg path.")
     args = parser.parse_args()
-    entries = load_entries(args.input)
-    draw_chart(entries, args.output)
+
+    title, metrics, rows = load_summary(args.input)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(build_svg(title, metrics, rows), encoding="utf-8")
+    print(f"Saved SVG vector chart to: {args.output}")
 
 
 if __name__ == "__main__":
